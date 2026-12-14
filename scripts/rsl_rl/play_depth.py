@@ -28,6 +28,20 @@ def depth_tile(depth):
     return np.array(tile)
 
 
+def course_panel(x, elapsed, speed):
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from g1_rl_lab.course import FINISH, section
+
+    tile = Image.new("RGB", (304, 72), "#101923")
+    draw = ImageDraw.Draw(tile)
+    draw.text((12, 8), f"G1   /   {section(x)}", fill="#75e8cc")
+    draw.text((12, 30), f"{x:5.2f} / {FINISH:.0f} m    {elapsed:5.1f} s    vx {speed:.2f} m/s", fill="white")
+    draw.rectangle((12, 56, 292, 60), fill="#354354")
+    draw.rectangle((12, 56, 12 + round(280 * np.clip(x / FINISH, 0, 1)), 60), fill="#75e8cc")
+    return np.asarray(tile)
+
+
 def run(args, app):
     import imageio.v2 as imageio
     import gymnasium as gym
@@ -45,9 +59,11 @@ def run(args, app):
     cfg = parse_env_cfg(args.task, device=args.device, num_envs=1)
     gen = cfg.scene.terrain.terrain_generator
     gen.seed = cfg.seed = args.seed
-    select_terrain(gen, args.terrain)
-    gen.num_rows = 1
-    gen.difficulty_range = (args.level/9, (args.level+1)/9)
+    course = args.terrain == "course"
+    if not course:
+        select_terrain(gen, args.terrain)
+        gen.num_rows = 1
+        gen.difficulty_range = (args.level/9, (args.level+1)/9)
     cfg.scene.terrain.max_init_terrain_level = 0
     cfg.curriculum.lin_vel_cmd_levels = None
     cfg.events.push_robot = None
@@ -63,6 +79,11 @@ def run(args, app):
     cfg.viewer.env_index = 0
     cfg.viewer.resolution = (1280,720)
     cfg.viewer.eye, cfg.viewer.lookat = (3.,3.,1.8), (0.,0.,0.)
+    if course:
+        from g1_rl_lab.course import configure_course, result, section
+        steps = configure_course(cfg, args.level, args.steps, args.vx)
+    else:
+        steps = args.steps or 1000
     torch.manual_seed(args.seed)
     env = RslRlVecEnvWrapper(gym.make(args.task, cfg=cfg, render_mode="rgb_array"))
     try:
@@ -76,20 +97,46 @@ def run(args, app):
         actor.load_state_dict(ck["student"])
         path = args.checkpoint.parent / f"Student_{args.terrain}_L{args.level}_depth_{datetime.now():%Y%m%d_%H%M%S_%f}.mp4"
         env.unwrapped.render()
+        if course:
+            origin = scene.env_origins[0].clone()
+            outcome, distance, last_section = "step limit", 0., None
+            env.unwrapped.render()
         with torch.no_grad(), imageio.get_writer(str(path), fps=round(1/env.unwrapped.step_dt),
                                                  codec="libx264", quality=8) as writer:
-            for i in range(args.steps):
+            for i in range(steps):
                 if not app.is_running():
+                    if course:
+                        outcome = "simulation closed"
                     break
                 action = actor(p, info["observations"]["depth"])
                 p, _, done, info = env.step(action)
+                if course and done[0].item():
+                    # The returned observation already belongs to a new episode.
+                    outcome = "episode terminated"
+                    break
                 frame = env.unwrapped.render().copy()
+                if course:
+                    distance, lateral, height = (scene["robot"].data.root_pos_w[0] - origin).tolist()
+                    speed = scene["robot"].data.root_lin_vel_b[0, 0].item()
+                    status = result(distance, lateral, height)
+                    current = section(distance)
+                    if current != last_section:
+                        print(f"Course: {current} at x={distance:.2f} m", flush=True)
+                        last_section = current
+                    frame[16:88, 16:320, :3] = course_panel(distance, (i + 1) * env.unwrapped.step_dt, speed)
                 # Match the rendered post-step state to the newest Student observation.
                 depth = info["observations"]["depth"][0, -(38 * 64):] * 3.0
                 frame[16:274, -356:-16, :3] = depth_tile(depth.detach().cpu().numpy())
                 writer.append_data(frame)
+                if course and status:
+                    outcome = status
+                    break
                 if i % 50 == 0:
                     print(f"Step {i} vx={scene['robot'].data.root_lin_vel_b[0,0].item():.3f}", flush=True)
+        if course:
+            print(f"Course ended: {outcome}, last recorded x={distance:.2f} m", flush=True)
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError("No frames were recorded")
         print("Video saved", path.resolve(), flush=True)
     finally:
         env.close()
@@ -100,14 +147,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--task", default=STUDENT_TASK, choices=[STUDENT_TASK])
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--terrain", default="stairs")
+    parser.add_argument("--terrain", default="stairs", help="Single terrain name or course")
     parser.add_argument("--level", type=int, choices=range(9), default=5)
-    parser.add_argument("--steps", type=int, default=1000)
+    parser.add_argument("--steps", type=int, help="Step limit (default: 1000 or automatic for course)")
     parser.add_argument("--vx", type=float, default=.5)
     parser.add_argument("--seed", type=int, default=42)
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
-    if not args.checkpoint.is_file() or args.steps < 1:
+    if not args.checkpoint.is_file() or (args.steps is not None and args.steps < 1):
         parser.error("Provide an existing model checkpoint and positive step count")
     args.enable_cameras = True
     launcher = AppLauncher(args)

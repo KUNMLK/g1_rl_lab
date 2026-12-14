@@ -117,6 +117,21 @@ python scripts/rsl_rl/play_depth.py --checkpoint "$STUDENT" \
     --terrain stairs --level 5 --vx 0.5 --steps 1000 --headless
 ```
 
+### Continuous Student course
+
+Record a single attempt on a 17 m course. The robot starts on the flat and walks along +X over ascending stairs, a landing, descending stairs, two gaps, five rows of stepping stones and a final flight of uneven steps up and down.
+
+```bash
+python scripts/rsl_rl/play_depth.py --checkpoint "$STUDENT" \
+    --terrain course --level 2 --vx 0.5 --seed 42 --headless
+```
+
+The upper-left panel shows the section, forward displacement, elapsed simulation time and measured forward speed. The upper-right inset shows the newest frame in the Student's depth history. The MP4 is saved next to the checkpoint.
+
+Choose a difficulty from 0 to 8. A fixed level and seed reproduce the same terrain. The step budget adapts to the commanded speed unless you set `--steps` explicitly. At 0.5 m/s, allow at least 34 seconds for the nominal crossing. The default course budget at this speed is about 59 seconds.
+
+Recording stops at the finish line, on episode termination, on leaving the course, on dropping below the track height threshold or at the step limit. The terminal reports the reason and the last recorded position. Reaching the finish measures base displacement only. The script does not count individual foot contacts or splice retries together.
+
 ## Acknowledgements
 
 The G1 configuration and locomotion tasks are adapted from [Unitree RL Lab](https://github.com/unitreerobotics/unitree_rl_lab). The simulation uses [Isaac Lab](https://github.com/isaac-sim/IsaacLab) and PPO training uses [RSL-RL](https://github.com/leggedrobotics/rsl_rl). See [NOTICE](NOTICE) for source revisions and attribution.
