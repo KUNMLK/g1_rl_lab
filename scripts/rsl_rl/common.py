@@ -1,0 +1,148 @@
+import argparse
+import json
+from datetime import datetime
+from pathlib import Path
+
+
+def main(mode):
+    from isaaclab.app import AppLauncher
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--num_envs", type=int)
+    parser.add_argument("--terrain", default="mixed", help="mixed or a single sub-terrain key")
+    parser.add_argument("--level", type=int, choices=range(9), help="Fixed terrain row for check/play")
+    parser.add_argument("--seed", type=int, default=42)
+    if mode == "train":
+        parser.add_argument("--max_iterations", type=int, default=5000)
+        parser.add_argument("--teacher_checkpoint", type=Path)
+        parser.add_argument("--resume", type=Path)
+        parser.add_argument("--mix_steps", type=int, default=500,
+                            help="Iterations to decay teacher control from 1 to 0")
+        parser.add_argument("--no_mirror", action="store_true")
+    elif mode == "play":
+        parser.add_argument("--checkpoint", type=Path, required=True)
+        parser.add_argument("--steps", type=int, default=1000)
+    AppLauncher.add_app_launcher_args(parser)
+    args = parser.parse_args()
+    if args.num_envs is not None and args.num_envs < 1:
+        parser.error("num_envs must be positive")
+    if mode == "train" and (args.max_iterations < 1 or args.mix_steps < 0):
+        parser.error("Expected positive iterations and non-negative mix_steps")
+    for key in ("teacher_checkpoint", "resume", "checkpoint"):
+        value = getattr(args, key, None)
+        if value and not value.is_file():
+            parser.error(f"Missing {key}: {value}")
+    launcher = AppLauncher(args)
+    try:
+        run(mode, args, launcher.app)
+    finally:
+        launcher.app.close()
+
+
+def run(mode, args, app):
+    import gymnasium as gym
+    import torch
+    from isaaclab_tasks.utils import parse_env_cfg, load_cfg_from_registry
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+    from g1_rl_lab import TASKS
+    from g1_rl_lab.models import DepthStudent, load_actor
+
+    role = TASKS.get(args.task)
+    if role is None:
+        raise ValueError(f"Choose one of {list(TASKS)}")
+    if mode == "train" and (role == "Student") != bool(args.teacher_checkpoint):
+        raise ValueError("Only Student training requires --teacher_checkpoint <Teacher PPO .pt>")
+    count = args.num_envs or (None if mode == "train" else 8)
+    cfg = parse_env_cfg(args.task, device=args.device, num_envs=count)
+    cfg.seed = args.seed
+    generator = cfg.scene.terrain.terrain_generator
+    generator.seed = args.seed
+    if args.terrain != "mixed":
+        if args.terrain not in generator.sub_terrains:
+            raise ValueError(f"Choose mixed or {list(generator.sub_terrains)}")
+        selected = generator.sub_terrains[args.terrain]
+        selected.proportion = 1.
+        generator.sub_terrains = {args.terrain: selected}
+        generator.num_cols = 4
+    if args.level is not None:
+        if mode == "train":
+            raise ValueError("--level is only for check/play")
+        generator.num_rows = 1
+        generator.difficulty_range = (args.level / 9, (args.level + 1) / 9)
+        cfg.scene.terrain.max_init_terrain_level = 0
+    from g1_rl_lab.assets.robots.unitree import validate_urdf
+    validate_urdf(cfg.scene.robot.spawn.asset_path, cfg.scene.robot.joint_sdk_names)
+    if mode != "train":
+        cfg.commands.base_velocity.ranges = cfg.commands.base_velocity.limit_ranges.copy()
+        cfg.curriculum.lin_vel_cmd_levels = None
+        cfg.events.push_robot = None
+        if mode == "play" and role == "Student":
+            cfg.observations.teacher = None
+    torch.manual_seed(args.seed)
+    env = RslRlVecEnvWrapper(gym.make(args.task, cfg=cfg))
+    try:
+        p, info = env.reset()
+        obs = info["observations"]
+        print("Observation shapes", {k: tuple(v.shape) for k, v in obs.items()})
+        if env.num_actions != 29 or p.shape[1] != (286 if role == "Teacher" else 480):
+            raise ValueError("Unexpected robot or observation configuration")
+        if role == "Student" and obs["depth"].shape[1] != 7296:
+            raise ValueError("Expected three 38x64 frames")
+        if mode == "train":
+            log = Path("logs/rsl_rl") / ("g1_" + role.lower()) / datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
+            log.mkdir(parents=True)
+            (log / "args.json").write_text(json.dumps(vars(args), indent=2, default=str))
+            from isaaclab.utils.io import dump_yaml
+            dump_yaml(str(log / "env.yaml"), cfg)
+            if role == "Student":
+                from g1_rl_lab.distill import train_student
+                train_student(env, args, log)
+            else:
+                from rsl_rl.runners import OnPolicyRunner
+                agent = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
+                agent.seed, agent.device, agent.max_iterations = args.seed, args.device, args.max_iterations
+                dump_yaml(str(log / "agent.yaml"), agent)
+                runner = OnPolicyRunner(env, agent.to_dict(), log_dir=str(log), device=env.device)
+                if args.resume:
+                    runner.load(str(args.resume))
+                runner.learn(num_learning_iterations=args.max_iterations, init_at_random_ep_len=True)
+            print("Saved", log.resolve())
+            return
+        if role == "Student":
+            actor = DepthStudent().to(env.device).eval()
+            if mode == "play":
+                ck = torch.load(args.checkpoint, map_location=env.device, weights_only=False)
+                if ck["joints"] != list(env.unwrapped.scene["robot"].joint_names):
+                    raise ValueError("Student joint order mismatch")
+                actor.load_state_dict(ck["student"])
+        elif mode == "play":
+            actor = load_actor(args.checkpoint, p.shape[1], env.device)
+        with torch.no_grad():
+            for i in range(getattr(args, "steps", 10)):
+                if not app.is_running():
+                    break
+                if role == "Student":
+                    action = actor(p, obs["depth"])
+                elif mode == "play":
+                    action = actor(p)
+                else:
+                    action = p.new_zeros(len(p), 29)
+                p, reward, done, info = env.step(action)
+                obs = info["observations"]
+                if mode == "check":
+                    for x in [action, reward, *obs.values()]:
+                        if not torch.isfinite(x).all():
+                            raise RuntimeError("Non-finite observation, action or reward")
+                if i % 100 == 0:
+                    print(f"step {i} mean reward {reward.mean().item():.5f}")
+            if mode == "check":
+                if i != 9:
+                    raise RuntimeError("Simulation closed early")
+                if role == "Student":
+                    frame = obs["depth"][:, -2432:]
+                    print("Depth min/max", frame.min().item(), frame.max().item())
+                    if frame.std() < 1e-5 or obs["teacher"].shape[1] != 286:
+                        raise RuntimeError("Check camera rays and teacher observations")
+                print("PASS", args.task)
+    finally:
+        env.close()
