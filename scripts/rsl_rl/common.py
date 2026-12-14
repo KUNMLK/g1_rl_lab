@@ -27,6 +27,8 @@ def main(mode):
         parser.add_argument("--steps", type=int, default=1000)
         parser.add_argument("--vx", type=float, help="Constant forward command in m/s, zero lateral and yaw")
         parser.add_argument("--video", action="store_true")
+        parser.add_argument("--show_heightmap", action="store_true", help="Record the 187 height rays beside env 0")
+        parser.add_argument("--show_depth", action="store_true", help="Record the Student depth camera beside env 0")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     if args.num_envs is not None and args.num_envs < 1:
@@ -37,6 +39,8 @@ def main(mode):
         value = getattr(args, key, None)
         if value and not value.is_file():
             parser.error(f"Missing {key}: {value}")
+    if mode == "play" and (args.show_depth or args.show_heightmap):
+        args.video = True
     if getattr(args, "video", False):
         args.enable_cameras = True
     launcher = AppLauncher(args)
@@ -99,6 +103,11 @@ def run(mode, args, app):
     writer = None
     if record:
         import imageio.v2 as imageio
+        if args.show_heightmap or args.show_depth:
+            from video_panel import sensor_frame
+        if args.show_depth and role != "Student":
+            from g1_rl_lab.env import StudentScene
+            cfg.scene.depth_camera = StudentScene(num_envs=1, env_spacing=2.5).depth_camera.copy()
         cfg.viewer.origin_type = "asset_root"
         cfg.viewer.asset_name = "robot"
         cfg.viewer.env_index = 0
@@ -167,7 +176,10 @@ def run(mode, args, app):
                     action = p.new_zeros(len(p), 29)
                 p, reward, done, info = env.step(action)
                 if writer is not None:
-                    writer.append_data(env.unwrapped.render())
+                    frame = env.unwrapped.render()
+                    if args.show_heightmap or args.show_depth:
+                        frame = sensor_frame(frame, env.unwrapped, args.show_heightmap, args.show_depth)
+                    writer.append_data(frame)
                 if mode == "play" and (i % 50 == 0 or done[0].item()):
                     scene = env.unwrapped.scene
                     robot = scene["robot"].data
