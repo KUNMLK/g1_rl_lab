@@ -1,0 +1,120 @@
+"""Depth Student only: G1 playback with a Turbo depth inset. Run in the g1_rl_lab checkout."""
+import argparse
+from datetime import datetime
+from pathlib import Path
+import traceback
+
+
+STUDENT_TASK = "G1-Depth-Student-Velocity-v0"
+
+
+def depth_tile(depth):
+    import numpy as np
+    from matplotlib import colormaps
+    from PIL import Image, ImageDraw
+    raw = np.asarray(depth).reshape(38, 64)
+    z = np.nan_to_num(raw, nan=3., posinf=3., neginf=0.).clip(0., 3.)
+    lut = colormaps["turbo"]
+    rgb = lut(z/3., bytes=True)[..., :3]
+    tile = Image.new("RGB", (340, 258), "#101923")
+    tile.paste(Image.fromarray(rgb).resize((320, 190), 0), (10, 28))
+    bar = lut(np.linspace(0., 1., 320)[None, :], bytes=True)[..., :3]
+    tile.paste(Image.fromarray(bar).resize((320, 8), 0), (10, 226))
+    pen = ImageDraw.Draw(tile)
+    label = "Student input / latest frame"
+    pen.text((10, 7), "DEPTH   64 x 38   |   " + label, fill="white")
+    for i in range(4):
+        pen.text((10 + 99*i, 237), f"{i} m", fill="white")
+    return np.array(tile)
+
+
+def run(args, app):
+    import imageio.v2 as imageio
+    import gymnasium as gym
+    import torch
+    from isaaclab_tasks.utils import parse_env_cfg
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+    from g1_rl_lab.walking import select_terrain
+    from g1_rl_lab.models import DepthStudent
+
+    if args.task != STUDENT_TASK:
+        raise ValueError("Use play.py for Blind and Teacher")
+    ck = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    if not isinstance(ck, dict) or not {"student", "joints"}.issubset(ck):
+        raise ValueError("Expected a Depth Student checkpoint (student_*.pt)")
+    cfg = parse_env_cfg(args.task, device=args.device, num_envs=1)
+    gen = cfg.scene.terrain.terrain_generator
+    gen.seed = cfg.seed = args.seed
+    select_terrain(gen, args.terrain)
+    gen.num_rows = 1
+    gen.difficulty_range = (args.level/9, (args.level+1)/9)
+    cfg.scene.terrain.max_init_terrain_level = 0
+    cfg.curriculum.lin_vel_cmd_levels = None
+    cfg.events.push_robot = None
+    cfg.events.reset_base.params["pose_range"] = {k:(0., 0.) for k in ("x","y","yaw")}
+    cfg.observations.policy.enable_corruption = False
+    cmd = cfg.commands.base_velocity
+    cmd.rel_standing_envs = 0.
+    cmd.ranges.lin_vel_x = (args.vx, args.vx)
+    cmd.ranges.lin_vel_y = cmd.ranges.ang_vel_z = (0., 0.)
+    cfg.observations.teacher = None
+    cfg.viewer.origin_type = "asset_root"
+    cfg.viewer.asset_name = "robot"
+    cfg.viewer.env_index = 0
+    cfg.viewer.resolution = (1280,720)
+    cfg.viewer.eye, cfg.viewer.lookat = (3.,3.,1.8), (0.,0.,0.)
+    torch.manual_seed(args.seed)
+    env = RslRlVecEnvWrapper(gym.make(args.task, cfg=cfg, render_mode="rgb_array"))
+    try:
+        p, info = env.reset()
+        scene = env.unwrapped.scene
+        if ck["joints"] != list(scene["robot"].joint_names):
+            raise ValueError("Student joint order mismatch")
+        if info["observations"]["depth"].shape != (1, 3 * 38 * 64):
+            raise ValueError("Expected 3 x 38 x 64 Student depth history")
+        actor = DepthStudent().to(env.device).eval()
+        actor.load_state_dict(ck["student"])
+        path = args.checkpoint.parent / f"Student_{args.terrain}_L{args.level}_depth_{datetime.now():%Y%m%d_%H%M%S_%f}.mp4"
+        env.unwrapped.render()
+        with torch.no_grad(), imageio.get_writer(str(path), fps=round(1/env.unwrapped.step_dt),
+                                                 codec="libx264", quality=8) as writer:
+            for i in range(args.steps):
+                if not app.is_running():
+                    break
+                action = actor(p, info["observations"]["depth"])
+                p, _, done, info = env.step(action)
+                frame = env.unwrapped.render().copy()
+                # Match the rendered post-step state to the newest Student observation.
+                depth = info["observations"]["depth"][0, -(38 * 64):] * 3.0
+                frame[16:274, -356:-16, :3] = depth_tile(depth.detach().cpu().numpy())
+                writer.append_data(frame)
+                if i % 50 == 0:
+                    print(f"Step {i} vx={scene['robot'].data.root_lin_vel_b[0,0].item():.3f}", flush=True)
+        print("Video saved", path.resolve(), flush=True)
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    from isaaclab.app import AppLauncher
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--task", default=STUDENT_TASK, choices=[STUDENT_TASK])
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--terrain", default="stairs")
+    parser.add_argument("--level", type=int, choices=range(9), default=5)
+    parser.add_argument("--steps", type=int, default=1000)
+    parser.add_argument("--vx", type=float, default=.5)
+    parser.add_argument("--seed", type=int, default=42)
+    AppLauncher.add_app_launcher_args(parser)
+    args = parser.parse_args()
+    if not args.checkpoint.is_file() or args.steps < 1:
+        parser.error("Provide an existing model checkpoint and positive step count")
+    args.enable_cameras = True
+    launcher = AppLauncher(args)
+    try:
+        run(args, launcher.app)
+    except Exception:
+        traceback.print_exc()
+        raise
+    finally:
+        launcher.app.close()
