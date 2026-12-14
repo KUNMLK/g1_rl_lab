@@ -35,8 +35,8 @@ G1_TERRAIN = terrain_gen.TerrainGeneratorCfg(
     use_cache=False,
     sub_terrains={
         "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.15),
-        "stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.15, step_height_range=(0.025, 0.16), step_width=0.32, platform_width=3., border_width=1.),
-        "downstairs": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.15, step_height_range=(0.025, 0.16), step_width=0.32, platform_width=3., border_width=1.),
+        "stairs": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.15, step_height_range=(0.025, 0.16), step_width=0.32, platform_width=3., border_width=1.),
+        "downstairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.15, step_height_range=(0.025, 0.16), step_width=0.32, platform_width=3., border_width=1.),
         "boxes": terrain_gen.MeshRandomGridTerrainCfg(proportion=0.1, grid_width=0.45, grid_height_range=(0.02, 0.13), platform_width=2.),
         "slope": terrain_gen.HfPyramidSlopedTerrainCfg(proportion=0.05, slope_range=(0., 0.32), platform_width=2., border_width=0.25),
         "downslope": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(proportion=0.05, slope_range=(0., 0.32), platform_width=2., border_width=0.25),
@@ -166,10 +166,10 @@ class CommandsCfg:
         heading_command=False,
         debug_vis=False,
         ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.1, 0.1), lin_vel_y=(-0.1, 0.1), ang_vel_z=(-0.1, 0.1)
+            lin_vel_x=(0.3, 0.8), lin_vel_y=(-0.15, 0.15), ang_vel_z=(-0.3, 0.3)
         ),
         limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.5, 1.0), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-0.2, 0.2)
+            lin_vel_x=(-0.5, 1.0), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-0.3, 0.3)
         ),
     )
 
@@ -228,20 +228,20 @@ class RewardsCfg:
 
     track_lin_vel_xy = RewTerm(
         func=mdp.track_lin_vel_xy_yaw_frame_exp,
-        weight=1.0,
+        weight=2.0,
         params={"command_name": "base_velocity", "std": math.sqrt(0.25)},
     )
     track_ang_vel_z = RewTerm(
-        func=mdp.track_ang_vel_z_exp, weight=0.5, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
+        func=mdp.track_ang_vel_z_exp, weight=1.0, params={"command_name": "base_velocity", "std": math.sqrt(0.25)}
     )
 
     alive = RewTerm(func=mdp.is_alive, weight=0.15)
 
     base_linear_velocity = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     base_angular_velocity = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
-    joint_vel = RewTerm(func=mdp.joint_vel_l2, weight=-0.001)
+    joint_vel = RewTerm(func=mdp.joint_vel_l2, weight=-0.0005)
     joint_acc = RewTerm(func=mdp.joint_acc_l2, weight=-2.5e-7)
-    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.05)
+    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.01)
     dof_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=-5.0)
     energy = RewTerm(func=mdp.energy, weight=-2e-5)
 
@@ -277,16 +277,14 @@ class RewardsCfg:
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_hip_roll_joint", ".*_hip_yaw_joint"])},
     )
 
-    flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-5.0)
-    base_height = RewTerm(func=mdp.height_error, weight=-10, params={"target_height": 0.78})
+    flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-2.5)
+    base_height = RewTerm(func=mdp.height_error, weight=-5.0, params={"target_height": 0.78})
 
-    gait = RewTerm(
-        func=mdp.feet_gait,
+    feet_air_time = RewTerm(
+        func=mdp.feet_air_time_positive_biped,
         weight=0.5,
         params={
-            "period": 0.8,
-            "offset": [0.0, 0.5],
-            "threshold": 0.55,
+            "threshold": 0.35,
             "command_name": "base_velocity",
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*ankle_roll.*"),
         },
@@ -301,12 +299,12 @@ class RewardsCfg:
     )
     feet_clearance = RewTerm(
         func=mdp.foot_clearance_reward,
-        weight=1.0,
+        weight=0.3,
         params={
             "std": 0.05,
-            "tanh_mult": 2.0,
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=["left_ankle_roll_link", "right_ankle_roll_link"], preserve_order=True),
             "target_height": 0.1,
-            "asset_cfg": SceneEntityCfg("robot", body_names=".*ankle_roll.*"),
+            "asset_cfg": SceneEntityCfg("robot", body_names=["left_ankle_roll_link", "right_ankle_roll_link"], preserve_order=True),
         },
     )
 

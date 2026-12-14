@@ -18,12 +18,15 @@ def main(mode):
         parser.add_argument("--max_iterations", type=int, default=5000)
         parser.add_argument("--teacher_checkpoint", type=Path)
         parser.add_argument("--resume", type=Path)
+        parser.add_argument("--checkpoint_out", type=Path, help="Write final PPO checkpoint path to this text file")
         parser.add_argument("--mix_steps", type=int, default=500,
                             help="Iterations to decay teacher control from 1 to 0")
         parser.add_argument("--no_mirror", action="store_true")
     elif mode == "play":
         parser.add_argument("--checkpoint", type=Path, required=True)
         parser.add_argument("--steps", type=int, default=1000)
+        parser.add_argument("--vx", type=float, help="Constant forward command in m/s, zero lateral and yaw")
+        parser.add_argument("--video", action="store_true")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     if args.num_envs is not None and args.num_envs < 1:
@@ -34,6 +37,8 @@ def main(mode):
         value = getattr(args, key, None)
         if value and not value.is_file():
             parser.error(f"Missing {key}: {value}")
+    if getattr(args, "video", False):
+        args.enable_cameras = True
     launcher = AppLauncher(args)
     try:
         run(mode, args, launcher.app)
@@ -67,13 +72,8 @@ def run(mode, args, app):
     cfg.seed = args.seed
     generator = cfg.scene.terrain.terrain_generator
     generator.seed = args.seed
-    if args.terrain != "mixed":
-        if args.terrain not in generator.sub_terrains:
-            raise ValueError(f"Choose mixed or {list(generator.sub_terrains)}")
-        selected = generator.sub_terrains[args.terrain]
-        selected.proportion = 1.
-        generator.sub_terrains = {args.terrain: selected}
-        generator.num_cols = 4
+    from g1_rl_lab.walking import select_terrain
+    select_terrain(generator, args.terrain)
     if args.level is not None:
         if mode == "train":
             raise ValueError("--level is only for check/play")
@@ -88,8 +88,24 @@ def run(mode, args, app):
         cfg.events.push_robot = None
         if mode == "play" and role == "Student":
             cfg.observations.teacher = None
+    if mode == "play" and args.vx is not None:
+        cmd = cfg.commands.base_velocity
+        cmd.rel_standing_envs = 0.0
+        cmd.ranges.lin_vel_x = (args.vx, args.vx)
+        cmd.ranges.lin_vel_y = cmd.ranges.ang_vel_z = (0.0, 0.0)
+        cfg.events.reset_base.params["pose_range"] = {k: (0., 0.) for k in ("x", "y", "yaw")}
+        cfg.observations.policy.enable_corruption = False
+    record = mode == "play" and args.video
+    writer = None
+    if record:
+        import imageio.v2 as imageio
+        cfg.viewer.origin_type = "asset_root"
+        cfg.viewer.asset_name = "robot"
+        cfg.viewer.env_index = 0
+        cfg.viewer.resolution = (1280, 720)
+        cfg.viewer.eye, cfg.viewer.lookat = (3., 3., 1.8), (0., 0., 0.)
     torch.manual_seed(args.seed)
-    env = RslRlVecEnvWrapper(gym.make(args.task, cfg=cfg))
+    env = RslRlVecEnvWrapper(gym.make(args.task, cfg=cfg, render_mode="rgb_array" if record else None))
     try:
         p, info = env.reset()
         obs = info["observations"]
@@ -115,7 +131,15 @@ def run(mode, args, app):
                 runner = OnPolicyRunner(env, agent.to_dict(), log_dir=str(log), device=env.device)
                 if args.resume:
                     runner.load(str(args.resume))
+                    runner.current_learning_iteration += 1
+                    env.unwrapped._g1_resume_steps = runner.current_learning_iteration * agent.num_steps_per_env
+                    env.reset()
                 runner.learn(num_learning_iterations=args.max_iterations, init_at_random_ep_len=True)
+                if args.checkpoint_out:
+                    final = log / f"model_{runner.current_learning_iteration}.pt"
+                    if not final.is_file():
+                        raise FileNotFoundError(final)
+                    args.checkpoint_out.write_text(str(final.resolve()))
             print("Saved", log.resolve())
             return
         if role == "Student":
@@ -127,6 +151,10 @@ def run(mode, args, app):
                 actor.load_state_dict(ck["student"])
         elif mode == "play":
             actor = load_actor(args.checkpoint, p.shape[1], env.device)
+        if record:
+            video_path = args.checkpoint.parent / f"{args.task}_{args.terrain}_level{args.level}_{datetime.now():%Y%m%d_%H%M%S_%f}.mp4"
+            writer = imageio.get_writer(str(video_path), fps=round(1 / env.unwrapped.step_dt),
+                                        codec="libx264", quality=8)
         with torch.no_grad():
             for i in range(getattr(args, "steps", 10)):
                 if not app.is_running():
@@ -138,6 +166,15 @@ def run(mode, args, app):
                 else:
                     action = p.new_zeros(len(p), 29)
                 p, reward, done, info = env.step(action)
+                if writer is not None:
+                    writer.append_data(env.unwrapped.render())
+                if mode == "play" and (i % 50 == 0 or done[0].item()):
+                    scene = env.unwrapped.scene
+                    robot = scene["robot"].data
+                    cmd = env.unwrapped.command_manager.get_command("base_velocity")[0, 0]
+                    x = robot.root_pos_w[0, 0] - scene.env_origins[0, 0]
+                    print(f"Step={i} Cmd={cmd.item():.3f} Actual={robot.root_lin_vel_b[0,0].item():.3f} "
+                          f"X={x.item():.3f} Done={done[0].item()}", flush=True)
                 obs = info["observations"]
                 if mode == "check":
                     for x in [action, reward, *obs.values()]:
@@ -155,4 +192,9 @@ def run(mode, args, app):
                         raise RuntimeError("Check camera rays and teacher observations")
                 print("PASS", args.task)
     finally:
-        env.close()
+        try:
+            if writer is not None:
+                writer.close()
+                print("Video saved", video_path.resolve(), flush=True)
+        finally:
+            env.close()

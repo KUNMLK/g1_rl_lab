@@ -46,6 +46,37 @@ check 依次启动三次仿真，各 8 个环境、10 步，检查动作维数�
 
 ## 2. 训练
 
+### 分阶段训练 Blind 或 Teacher
+
+```bash
+python scripts/rsl_rl/train_staged.py --task G1-Blind-Velocity-v0 --num_envs 4096 --seed 42
+```
+
+默认无窗口运行。可用 --iterations 2 2 2 2 和 --num_envs 8 检查四次启动和权重传递。正式实验建议新开训练，保留旧权重作独立对照。
+
+| 阶段 | 地形 | 默认追加轮数 | 末尾模型 |
+|---|---|---:|---|
+| flat | 平地 | 1500 | model_1499.pt |
+| rough | 平地、方块和正反坡 | 1000 | model_2499.pt |
+| stair_mix | 加入上楼和下楼 | 1000 | model_3499.pt |
+| mixed | 加入沟壑、踏脚石和随机台阶 | 1500 | model_4999.pt |
+
+按轮数切换，每阶段独立日志目录，继承本次上阶段 PPO 权重和优化器，重新生成场景并重置地形等级。不会根据通过率自动延长阶段。想先验收平地可单独运行 train.py --terrain flat，之后用 --resume 和 --terrain rough 继续。默认每轮 24 步，前 12000 控制步以 0.3～0.8 m/s 前进为主，后 24000 步线性扩展至 −0.5～1.0 m/s，侧向范围由 ±0.15 扩至 ±0.3 m/s，偏航 ±0.3 rad/s。课程指标表示指令范围，实际行走能力需用回放检验。
+
+Blind 和 Teacher 共享 PPO 奖励。单脚支撑时有平移指令且摆动脚在移动才有净空得分。高度目标对应踝关节连杆坐标系原点。另使用 Isaac Lab 双足腾空时间奖励。Student 仍使用模仿损失。
+
+### 固定速度验收与录像
+
+把 MODEL 设置为本次输出的完整权重路径。录像需要 imageio 和 imageio-ffmpeg。
+
+```bash
+python scripts/rsl_rl/play.py --task G1-Blind-Velocity-v0 --checkpoint "$MODEL" --terrain flat --level 0 --vx 0.5 --num_envs 1 --steps 1000 --headless --video
+```
+
+视频保存在权重目录。去掉 --video 可只看终端数据。--vx 固定前向指令，关闭横移、偏航和策略观测噪声，从中心朝 +X 出发。每秒打印环境 0 的 Cmd、Actual、X 和 Done。X 是相对地形中心的世界坐标，Done 后仿真自动重置，最后一行可能已回到起点。检查重置前的轨迹。stairs 从中心向外上楼，downstairs 从中心向外下楼。
+
+### 单次训练及蒸馏
+
 Blind 是独立对照。仅需视觉策略时可直接从 Teacher 开始。建议先用 8 个环境和 2 轮验证文件写入，正式训练再增加并行数。以下迭代数是起点，不保证收敛。
 
 ```bash

@@ -119,15 +119,21 @@ def feet_height_body(
 
 
 def foot_clearance_reward(
-    env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, target_height: float, std: float, tanh_mult: float
+    env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, sensor_cfg: SceneEntityCfg,
+    target_height: float, std: float,
 ) -> torch.Tensor:
-    """Reward the swinging feet for clearing a specified height off the ground"""
-    asset: RigidObject = env.scene[asset_cfg.name]
+    """Score moving swing ankles in single support. std is in metres."""
     from .observations import ground_z
-    foot_z_target_error = (asset.data.body_pos_w[:, asset_cfg.body_ids, 2] - ground_z(env)[:, None] - target_height).square()
-    foot_velocity_tanh = torch.tanh(tanh_mult * torch.norm(asset.data.body_lin_vel_w[:, asset_cfg.body_ids, :2], dim=2))
-    reward = foot_z_target_error * foot_velocity_tanh
-    return torch.exp(-torch.sum(reward, dim=1) / std)
+    from ..walking import swing_score
+
+    robot = env.scene[asset_cfg.name].data
+    contacts = env.scene.sensors[sensor_cfg.name].data
+    height = robot.body_pos_w[:, asset_cfg.body_ids, 2] - ground_z(env)[:, None]
+    speed = torch.linalg.vector_norm(robot.body_lin_vel_w[:, asset_cfg.body_ids, :2], dim=-1)
+    support = contacts.current_contact_time[:, sensor_cfg.body_ids] > 0
+    cmd = env.command_manager.get_command("base_velocity")[:, :2]
+    return swing_score(height, speed, support, torch.linalg.vector_norm(cmd, dim=1),
+                       target_height, std)
 
 
 def feet_too_near(

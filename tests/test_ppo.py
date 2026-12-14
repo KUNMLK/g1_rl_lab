@@ -54,3 +54,9 @@ class PPO(unittest.TestCase):
                 x = torch.randn(4, n)
                 torch.testing.assert_close(actor(x), runner.get_inference_policy()(x))
                 runner.writer.close()
+                resumed = OnPolicyRunner(Env(n), config(), log_dir=tmp, device="cpu")
+                resumed.load(str(Path(tmp) / "model_0.pt"))
+                resumed.current_learning_iteration += 1
+                resumed.learn(1)
+                self.assertTrue((Path(tmp) / "model_1.pt").is_file())
+                resumed.writer.close()
