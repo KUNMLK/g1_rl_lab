@@ -117,16 +117,38 @@ python scripts/rsl_rl/play_depth.py --checkpoint "$STUDENT" \
     --terrain stairs --level 5 --vx 0.5 --steps 1000 --headless
 ```
 
-### Continuous Student course
+### Continuous course
 
-Record a single attempt on a 17 m course. The robot starts on the flat and walks along +X over ascending stairs, a landing, descending stairs, two gaps, five rows of stepping stones and a final flight of uneven steps up and down.
+Record Blind, Teacher and Depth Student on the same 17 m course. Run the comparison from the repository root. It launches one headless simulation at a time and saves three MP4s and `course_results.csv` under `logs/course_compare/<run>/`.
+
+```bash
+python scripts/rsl_rl/compare_course.py --level 2 --vx 0.5 --seed 42
+```
+
+The default checkpoint for each role is the most recently modified `model_4999.pt` (Blind and Teacher) or `student_3000.pt` (Student) in its own training logs. If no matching file exists, the script checks `checkpoints/<role>/<role>_final.pt`. Check the printed paths or select all three explicitly.
+
+```bash
+python scripts/rsl_rl/compare_course.py --level 2 --vx 0.5 --seed 42 \
+    --blind checkpoints/blind/blind_final.pt \
+    --teacher checkpoints/teacher/teacher_final.pt \
+    --student checkpoints/student/student_final.pt
+```
+
+To record just one policy, use `play.py --terrain course` with its task ID and checkpoint. The original Student command also works. Individual runs save the MP4 and CSV beside the checkpoint.
+
+```bash
+python scripts/rsl_rl/play.py --task G1-Teacher-Velocity-v0 --checkpoint "$TEACHER" \
+    --terrain course --level 2 --vx 0.5 --seed 42 --headless
+```
+
+Course playback disables mass and material randomization, initial joint velocity noise and external pushes for all three policies. The same camera follows each robot. The robot starts on the flat and walks along +X over ascending stairs, a landing, descending stairs, two gaps, five rows of stepping stones and a final flight of uneven steps up and down.
 
 ```bash
 python scripts/rsl_rl/play_depth.py --checkpoint "$STUDENT" \
     --terrain course --level 2 --vx 0.5 --seed 42 --headless
 ```
 
-The upper-left panel shows the section, forward displacement, elapsed simulation time and measured forward speed. The upper-right inset shows the newest frame in the Student's depth history. The MP4 is saved next to the checkpoint.
+The upper-left panel shows the policy, section, forward displacement, elapsed simulation time and measured forward speed. Only the Student video includes a depth inset. The CSV reports the last recorded position, maximum forward displacement, video duration, outcome and checkpoint for each run.
 
 Choose a difficulty from 0 to 8. A fixed level and seed reproduce the same terrain. The step budget adapts to the commanded speed unless you set `--steps` explicitly. At 0.5 m/s, allow at least 34 seconds for the nominal crossing. The default course budget at this speed is about 59 seconds.
 

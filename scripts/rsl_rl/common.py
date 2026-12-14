@@ -11,7 +11,7 @@ def main(mode):
     parser = argparse.ArgumentParser()
     parser.add_argument("--task", required=True)
     parser.add_argument("--num_envs", type=int)
-    parser.add_argument("--terrain", default="mixed", help="mixed or a single sub-terrain key")
+    parser.add_argument("--terrain", default="mixed", help="mixed, a terrain key, or course (play only)")
     parser.add_argument("--level", type=int, choices=range(9), help="Fixed terrain row for check/play")
     parser.add_argument("--seed", type=int, default=42)
     if mode == "train":
@@ -24,11 +24,26 @@ def main(mode):
         parser.add_argument("--no_mirror", action="store_true")
     elif mode == "play":
         parser.add_argument("--checkpoint", type=Path, required=True)
-        parser.add_argument("--steps", type=int, default=1000)
+        parser.add_argument("--steps", type=int, help="Default: 1000, automatic on course")
+        parser.add_argument("--course_dir", type=Path, help="Output directory for course videos and results")
         parser.add_argument("--vx", type=float, help="Constant forward command in m/s, zero lateral and yaw")
         parser.add_argument("--video", action="store_true")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
+    if mode == "play":
+        if args.steps is not None and args.steps < 1:
+            parser.error("--steps must be positive")
+        if args.terrain == "course":
+            if args.num_envs not in (None, 1):
+                parser.error("Course playback requires --num_envs 1")
+            args.num_envs = 1
+            args.video = True
+            args.vx = 0.5 if args.vx is None else args.vx
+            args.level = 5 if args.level is None else args.level
+        else:
+            if args.course_dir:
+                parser.error("--course_dir requires --terrain course")
+            args.steps = args.steps or 1000
     if args.num_envs is not None and args.num_envs < 1:
         parser.error("num_envs must be positive")
     if mode == "train" and (args.max_iterations < 1 or args.mix_steps < 0):
@@ -55,6 +70,10 @@ def main(mode):
 
 
 def run(mode, args, app):
+    if mode == "play" and args.terrain == "course":
+        from play_depth import run as record_course
+        return record_course(args, app)
+
     import gymnasium as gym
     import torch
     from isaaclab_tasks.utils import parse_env_cfg, load_cfg_from_registry
