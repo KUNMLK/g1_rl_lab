@@ -1,5 +1,7 @@
 import argparse
 import json
+import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -35,6 +37,14 @@ def main(mode):
     launcher = AppLauncher(args)
     try:
         run(mode, args, launcher.app)
+    except Exception as exc:
+        # Kit may exit the process during close(), before Python prints the traceback.
+        sys.stdout.flush()
+        print(f"\n========== {mode.upper()} ERROR ==========", file=sys.stderr)
+        traceback.print_exc()
+        sys.stderr.flush()
+        # Avoid a duplicate traceback if close() returns normally.
+        raise SystemExit(1) from exc
     finally:
         launcher.app.close()
 
