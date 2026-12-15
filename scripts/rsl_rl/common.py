@@ -146,6 +146,8 @@ def run(mode, args, app):
                 from rsl_rl.runners import OnPolicyRunner
                 agent = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
                 agent.seed, agent.device, agent.max_iterations = args.seed, args.device, args.max_iterations
+                if args.no_mirror:
+                    agent.algorithm.symmetry_cfg = None
                 dump_yaml(str(log / "agent.yaml"), agent)
                 runner = OnPolicyRunner(env, agent.to_dict(), log_dir=str(log), device=env.device)
                 if args.resume:

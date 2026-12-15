@@ -15,6 +15,8 @@ This repository contains three velocity-tracking tasks for the **Unitree G1 (29 
 | `G1-Teacher-Velocity-v0` | Current robot state, commands, previous action, base linear velocity and a 17 × 11 terrain height scan | PPO |
 | `G1-Depth-Student-Velocity-v0` | Blind policy inputs and three 64 × 38 depth frames | Online distillation |
 
+Blind and Teacher use RSL-RL symmetry augmentation and mirror loss (coefficient 0.1). Each PPO minibatch includes the original samples followed by their reflections. The height scan is reflected across the robot’s sagittal plane for both critics and the Teacher actor. Check `Loss/symmetry` in TensorBoard. Pass `--no_mirror` to `train.py` or `train_staged.py` to disable both features. The Student uses mirrored depth, proprioception and target actions during distillation, with no additional mirror loss. Pass `--no_mirror` to disable Student augmentation.
+
 The Blind and Teacher policies train independently. Both critics receive the height scan and base linear velocity. To train the Depth Student, start with a trained Teacher checkpoint.
 
 ## Installation
